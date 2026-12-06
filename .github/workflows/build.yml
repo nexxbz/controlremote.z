@@ -1,1 +1,70 @@
+name: Build APK
 
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Asegurar permisos de gradlew
+        run: chmod +x gradlew
+
+      - name: Restaurar firma debug
+        shell: bash
+        run: |
+          if [ -s debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || rm -f debug.keystore
+          fi
+          # Si solo está en app/, copiarlo a la raíz
+          if [ ! -f debug.keystore ] && [ -f app/debug.keystore ]; then
+            cp app/debug.keystore debug.keystore
+          fi
+
+      - name: Compilar APK
+        shell: bash
+        run: |
+          ./gradlew assembleDebug --stacktrace \
+            -PbuildNumber=${{ github.run_number }} \
+            -PgithubRepo=${{ github.repository }} 2>&1 | tee build.log
+
+      - name: Mostrar errores (si falla)
+        if: failure()
+        run: |
+          echo "## Errores de compilación" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -E "^e: |What went wrong|FAILURE" -A3 build.log | head -80 >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-remoto-debug
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            build.log
+
+      # Publica el APK como Release: de ahí lo descarga la app cuando pide actualizar.
+      - name: Publicar release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Versión 1.0.${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true
